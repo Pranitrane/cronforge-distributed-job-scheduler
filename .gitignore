@@ -2,19 +2,27 @@
 .idea/
 *.iml
 
+# VS Code
+.vscode/
+
 # Java and Maven
 target/
 *.class
+*.log
 
 # Node and React
 node_modules/
 dist/
+build/
 
-# Environment and secrets
+# Environment files
 .env
 .env.*
 !.env.example
-*.log
 
-# Windows
+# Operating system
+.DS_Store
 Thumbs.db
+
+# Temporary files
+*.tmp
