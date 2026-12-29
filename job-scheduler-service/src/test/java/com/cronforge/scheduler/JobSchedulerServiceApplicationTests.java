@@ -1,5 +1,8 @@
 package com.cronforge.scheduler;
 
+import com.cronforge.scheduler.repository.JobRepository;
+import com.cronforge.scheduler.repository.TaskExecutionHistoryRepository;
+import com.cronforge.scheduler.repository.TaskScheduleRepository;
 import com.datastax.oss.driver.api.core.CqlSession;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -16,6 +19,15 @@ class JobSchedulerServiceApplicationTests {
 
 	@MockitoBean
 	private CqlSession cqlSession;
+
+	@MockitoBean
+	private JobRepository jobRepository;
+
+	@MockitoBean
+	private TaskScheduleRepository taskScheduleRepository;
+
+	@MockitoBean
+	private TaskExecutionHistoryRepository taskExecutionHistoryRepository;
 
 	@Test
 	void contextLoads() {
