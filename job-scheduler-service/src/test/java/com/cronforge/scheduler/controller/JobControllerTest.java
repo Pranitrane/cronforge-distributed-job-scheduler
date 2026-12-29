@@ -8,6 +8,7 @@ import com.cronforge.scheduler.exception.InvalidJobStateException;
 import com.cronforge.scheduler.exception.JobNotFoundException;
 import com.cronforge.scheduler.model.JobStatus;
 import com.cronforge.scheduler.model.JobType;
+import com.cronforge.scheduler.model.ScheduleType;
 import com.cronforge.scheduler.service.JobService;
 import com.cronforge.scheduler.util.ExecutionBucketUtil;
 import org.junit.jupiter.api.BeforeEach;
@@ -92,7 +93,6 @@ class JobControllerTest {
                 .jsonPath("$.status").isEqualTo(400)
                 .jsonPath("$.validationErrors.name").exists()
                 .jsonPath("$.validationErrors.jobType").exists()
-                .jsonPath("$.validationErrors.scheduledAt").exists()
                 .jsonPath("$.validationErrors.maxRetries").exists();
     }
 
@@ -167,6 +167,10 @@ class JobControllerTest {
                 status,
                 scheduledAt,
                 ExecutionBucketUtil.toBucket(scheduledAt),
+                ScheduleType.ONE_TIME_SCHEDULED,
+                null,
+                null,
+                "UTC",
                 3,
                 0,
                 scheduledAt.minusSeconds(60),

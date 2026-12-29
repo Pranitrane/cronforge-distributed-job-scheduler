@@ -14,7 +14,8 @@ import java.util.UUID;
  * Atomic compare-and-swap claim operations on scheduler.jobs using Cassandra
  * Lightweight Transactions (LWT / Paxos).
  *
- * Ensures at most one scheduler replica can claim a SCHEDULED job for dispatch.
+ * Uses prepareAsync + executeAsync exclusively so calls chained after reactive
+ * repository lookups never block a DataStax driver I/O thread.
  */
 @Repository
 @RequiredArgsConstructor
@@ -36,8 +37,8 @@ public class JobClaimRepository {
      * Returns true ONLY for the single replica whose LWT succeeded ([applied] = true).
      */
     public Mono<Boolean> tryClaimForDispatch(UUID jobId, Instant now) {
-        return Mono.fromCompletionStage(() ->
-                        cqlSession.executeAsync(getClaimStatement().bind(now, jobId)))
+        return prepareClaimStatement()
+                .flatMap(ps -> Mono.fromCompletionStage(() -> cqlSession.executeAsync(ps.bind(now, jobId))))
                 .map(resultSet -> {
                     Row row = resultSet.one();
                     return row != null && row.getBoolean("[applied]");
@@ -48,39 +49,29 @@ public class JobClaimRepository {
      * Rolls a claimed job back from QUEUED to SCHEDULED if Kafka publication fails.
      */
     public Mono<Boolean> releaseClaim(UUID jobId, Instant now) {
-        return Mono.fromCompletionStage(() ->
-                        cqlSession.executeAsync(getReleaseStatement().bind(now, jobId)))
+        return prepareReleaseStatement()
+                .flatMap(ps -> Mono.fromCompletionStage(() -> cqlSession.executeAsync(ps.bind(now, jobId))))
                 .map(resultSet -> {
                     Row row = resultSet.one();
                     return row != null && row.getBoolean("[applied]");
                 });
     }
 
-    private PreparedStatement getClaimStatement() {
-        PreparedStatement ps = claimStatement;
-        if (ps == null) {
-            synchronized (this) {
-                ps = claimStatement;
-                if (ps == null) {
-                    ps = cqlSession.prepare(CLAIM_CQL);
-                    claimStatement = ps;
-                }
-            }
+    private Mono<PreparedStatement> prepareClaimStatement() {
+        PreparedStatement cached = claimStatement;
+        if (cached != null) {
+            return Mono.just(cached);
         }
-        return ps;
+        return Mono.fromCompletionStage(() -> cqlSession.prepareAsync(CLAIM_CQL))
+                .doOnNext(ps -> claimStatement = ps);
     }
 
-    private PreparedStatement getReleaseStatement() {
-        PreparedStatement ps = releaseStatement;
-        if (ps == null) {
-            synchronized (this) {
-                ps = releaseStatement;
-                if (ps == null) {
-                    ps = cqlSession.prepare(RELEASE_CQL);
-                    releaseStatement = ps;
-                }
-            }
+    private Mono<PreparedStatement> prepareReleaseStatement() {
+        PreparedStatement cached = releaseStatement;
+        if (cached != null) {
+            return Mono.just(cached);
         }
-        return ps;
+        return Mono.fromCompletionStage(() -> cqlSession.prepareAsync(RELEASE_CQL))
+                .doOnNext(ps -> releaseStatement = ps);
     }
 }

@@ -3,6 +3,7 @@ package com.cronforge.scheduler.dto;
 import com.cronforge.scheduler.model.Job;
 import com.cronforge.scheduler.model.JobStatus;
 import com.cronforge.scheduler.model.JobType;
+import com.cronforge.scheduler.model.ScheduleType;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -19,6 +20,10 @@ public record JobResponse(
         JobStatus status,
         Instant scheduledAt,
         String executionBucket,
+        ScheduleType scheduleType,
+        Integer intervalSeconds,
+        String cronExpression,
+        String timezone,
         int maxRetries,
         int retryCount,
         Instant createdAt,
@@ -34,6 +39,10 @@ public record JobResponse(
                 job.getStatus(),
                 job.getScheduledAt(),
                 job.getExecutionBucket(),
+                job.getScheduleType() != null ? job.getScheduleType() : ScheduleType.ONE_TIME_SCHEDULED,
+                job.getIntervalSeconds(),
+                job.getCronExpression(),
+                job.getTimezone() != null ? job.getTimezone() : "UTC",
                 job.getMaxRetries(),
                 job.getRetryCount(),
                 job.getCreatedAt(),

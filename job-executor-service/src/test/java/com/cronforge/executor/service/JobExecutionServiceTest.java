@@ -7,6 +7,7 @@ import com.cronforge.executor.handler.JobHandlerRegistry;
 import com.cronforge.executor.model.Job;
 import com.cronforge.executor.model.JobStatus;
 import com.cronforge.executor.model.JobType;
+import com.cronforge.executor.model.ScheduleType;
 import com.cronforge.executor.model.TaskExecutionHistory;
 import com.cronforge.executor.model.TaskExecutionHistoryKey;
 import com.cronforge.executor.model.TaskSchedule;
@@ -201,6 +202,54 @@ class JobExecutionServiceTest {
         assertThat(dlqCaptor.getValue().jobId()).isEqualTo(jobId);
         assertThat(dlqCaptor.getValue().errorMessage()).isEqualTo("Permanent error");
         verify(taskScheduleRepository, never()).save(any());
+    }
+
+    @Test
+    void reschedulesRecurringFixedIntervalJobAfterSuccessAndResetsRetryCount() {
+        UUID jobId = UUID.randomUUID();
+        UUID execId = UUID.randomUUID();
+        Job job = Job.builder()
+                .jobId(jobId)
+                .name("Recurring Job")
+                .jobType(JobType.NOOP)
+                .status(JobStatus.QUEUED)
+                .scheduleType(ScheduleType.RECURRING_FIXED_INTERVAL)
+                .intervalSeconds(60)
+                .timezone("UTC")
+                .scheduledAt(FIXED_NOW)
+                .executionBucket(ExecutionBucketUtil.toBucket(FIXED_NOW))
+                .maxRetries(3)
+                .retryCount(2)
+                .createdAt(FIXED_NOW.minusSeconds(120))
+                .updatedAt(FIXED_NOW.minusSeconds(60))
+                .build();
+        JobExecutionEvent event = sampleEvent(jobId, execId, 3, 3);
+        TaskExecutionHistoryKey key = new TaskExecutionHistoryKey(jobId, execId);
+
+        when(jobRepository.findById(jobId)).thenReturn(Mono.just(job));
+        when(historyRepository.findById(key)).thenReturn(Mono.empty());
+        when(historyRepository.save(any(TaskExecutionHistory.class))).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
+        when(jobRepository.save(any(Job.class))).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
+        when(taskScheduleRepository.save(any(TaskSchedule.class))).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
+        when(handlerRegistry.getHandler(JobType.NOOP)).thenReturn(handler);
+        when(handler.execute(event)).thenReturn(Mono.just("NOOP executed successfully"));
+
+        service.execute(event).block();
+
+        Instant expectedNext = FIXED_NOW.plusSeconds(60);
+        String expectedBucket = ExecutionBucketUtil.toBucket(expectedNext);
+
+        ArgumentCaptor<Job> jobCaptor = ArgumentCaptor.forClass(Job.class);
+        verify(jobRepository, times(2)).save(jobCaptor.capture());
+        Job savedJob = jobCaptor.getValue();
+        assertThat(savedJob.getStatus()).isEqualTo(JobStatus.SCHEDULED);
+        assertThat(savedJob.getRetryCount()).isZero();
+        assertThat(savedJob.getScheduledAt()).isEqualTo(expectedNext);
+        assertThat(savedJob.getExecutionBucket()).isEqualTo(expectedBucket);
+
+        ArgumentCaptor<TaskSchedule> scheduleCaptor = ArgumentCaptor.forClass(TaskSchedule.class);
+        verify(taskScheduleRepository).save(scheduleCaptor.capture());
+        assertThat(scheduleCaptor.getValue().getKey().getExecutionBucket()).isEqualTo(expectedBucket);
     }
 
     private Job sampleJob(UUID jobId, JobStatus status, int maxRetries, int retryCount) {

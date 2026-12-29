@@ -32,6 +32,9 @@ class SchedulerRepositoriesIntegrationTest {
     private JobRepository jobRepository;
 
     @Autowired
+    private JobClaimRepository jobClaimRepository;
+
+    @Autowired
     private TaskScheduleRepository taskScheduleRepository;
 
     @Autowired
@@ -139,6 +142,19 @@ class SchedulerRepositoriesIntegrationTest {
             assertThat(allAttempts)
                     .extracting(TaskExecutionHistory::getAttemptNumber)
                     .containsExactly(2, 1);
+
+            // Verify non-blocking LWT claim & release chained directly on reactive driver thread
+            Boolean firstClaim = jobRepository.findById(jobId)
+                    .flatMap(found -> jobClaimRepository.tryClaimForDispatch(found.getJobId(), now.plusSeconds(5)))
+                    .block();
+            Boolean secondClaim = jobClaimRepository.tryClaimForDispatch(jobId, now.plusSeconds(6)).block();
+            Boolean released = jobClaimRepository.releaseClaim(jobId, now.plusSeconds(7)).block();
+            Boolean reclaimAfterRelease = jobClaimRepository.tryClaimForDispatch(jobId, now.plusSeconds(8)).block();
+
+            assertThat(firstClaim).isTrue();
+            assertThat(secondClaim).isFalse();
+            assertThat(released).isTrue();
+            assertThat(reclaimAfterRelease).isTrue();
         } finally {
             // Clean up synthetic test records so Cassandra stays clean
             historyRepository.deleteById(historyKey1).block();

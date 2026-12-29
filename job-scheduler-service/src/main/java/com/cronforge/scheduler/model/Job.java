@@ -45,6 +45,18 @@ public class Job {
     @Column("execution_bucket")
     private String executionBucket;
 
+    @Column("schedule_type")
+    private ScheduleType scheduleType;
+
+    @Column("interval_seconds")
+    private Integer intervalSeconds;
+
+    @Column("cron_expression")
+    private String cronExpression;
+
+    @Column("timezone")
+    private String timezone;
+
     @Column("max_retries")
     private int maxRetries;
 

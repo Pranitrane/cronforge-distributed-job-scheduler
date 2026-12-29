@@ -14,6 +14,7 @@ import com.cronforge.executor.repository.JobRepository;
 import com.cronforge.executor.repository.TaskExecutionHistoryRepository;
 import com.cronforge.executor.repository.TaskScheduleRepository;
 import com.cronforge.executor.util.ExecutionBucketUtil;
+import com.cronforge.executor.util.NextRunCalculator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -146,6 +147,32 @@ public class JobExecutionService {
         history.setCompletedAt(completedAt);
         history.setResult(result);
         history.setErrorMessage(null);
+
+        var nextRunOpt = NextRunCalculator.computeNextRun(job, completedAt);
+        if (nextRunOpt.isPresent()) {
+            Instant nextRun = nextRunOpt.get();
+            String nextBucket = ExecutionBucketUtil.toBucket(nextRun);
+
+            job.setStatus(JobStatus.SCHEDULED);
+            job.setRetryCount(0);
+            job.setScheduledAt(nextRun);
+            job.setExecutionBucket(nextBucket);
+            job.setUpdatedAt(completedAt);
+
+            TaskSchedule nextSchedule = TaskSchedule.builder()
+                    .key(new TaskScheduleKey(nextBucket, job.getJobId()))
+                    .scheduledAt(nextRun)
+                    .status(JobStatus.SCHEDULED)
+                    .build();
+
+            log.info("Recurring job succeeded; scheduled next run jobId={} executionId={} nextRun={} nextBucket={}",
+                    job.getJobId(), history.getKey().getExecutionId(), nextRun, nextBucket);
+
+            return historyRepository.save(history)
+                    .then(jobRepository.save(job))
+                    .then(taskScheduleRepository.save(nextSchedule))
+                    .then();
+        }
 
         job.setStatus(JobStatus.SUCCESS);
         job.setUpdatedAt(completedAt);

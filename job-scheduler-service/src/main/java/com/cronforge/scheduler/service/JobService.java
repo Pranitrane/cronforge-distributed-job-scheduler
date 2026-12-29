@@ -8,12 +8,14 @@ import com.cronforge.scheduler.exception.InvalidJobStateException;
 import com.cronforge.scheduler.exception.JobNotFoundException;
 import com.cronforge.scheduler.model.Job;
 import com.cronforge.scheduler.model.JobStatus;
+import com.cronforge.scheduler.model.ScheduleType;
 import com.cronforge.scheduler.model.TaskSchedule;
 import com.cronforge.scheduler.model.TaskScheduleKey;
 import com.cronforge.scheduler.repository.JobRepository;
 import com.cronforge.scheduler.repository.TaskExecutionHistoryRepository;
 import com.cronforge.scheduler.repository.TaskScheduleRepository;
 import com.cronforge.scheduler.util.ExecutionBucketUtil;
+import com.cronforge.scheduler.util.ScheduleTimeCalculator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -49,8 +51,28 @@ public class JobService {
 
     public Mono<JobResponse> createJob(CreateJobRequest request) {
         Instant now = Instant.now();
+        ScheduleType scheduleType = request.scheduleType() != null
+                ? request.scheduleType()
+                : ScheduleType.ONE_TIME_SCHEDULED;
+
+        String timezone;
+        Instant scheduledAt;
+        try {
+            timezone = ScheduleTimeCalculator.normalizeTimezone(request.timezone());
+            scheduledAt = ScheduleTimeCalculator.computeInitialRun(
+                    scheduleType,
+                    request.scheduledAt(),
+                    request.intervalSeconds(),
+                    request.cronExpression(),
+                    timezone,
+                    now
+            );
+        } catch (IllegalArgumentException ex) {
+            return Mono.error(ex);
+        }
+
         UUID jobId = UUID.randomUUID();
-        String bucket = ExecutionBucketUtil.toBucket(request.scheduledAt());
+        String bucket = ExecutionBucketUtil.toBucket(scheduledAt);
         int maxRetries = request.maxRetries() != null ? request.maxRetries() : DEFAULT_MAX_RETRIES;
 
         Job job = Job.builder()
@@ -60,8 +82,12 @@ public class JobService {
                 .jobType(request.jobType())
                 .payload(request.payload())
                 .status(JobStatus.SCHEDULED)
-                .scheduledAt(request.scheduledAt())
+                .scheduledAt(scheduledAt)
                 .executionBucket(bucket)
+                .scheduleType(scheduleType)
+                .intervalSeconds(scheduleType == ScheduleType.RECURRING_FIXED_INTERVAL ? request.intervalSeconds() : null)
+                .cronExpression(scheduleType == ScheduleType.RECURRING_CRON ? request.cronExpression().trim() : null)
+                .timezone(timezone)
                 .maxRetries(maxRetries)
                 .retryCount(0)
                 .createdAt(now)
@@ -75,8 +101,9 @@ public class JobService {
                 .flatMap(savedJob -> taskScheduleRepository.save(schedule)
                         .thenReturn(savedJob))
                 .doOnSuccess(savedJob -> log.info(
-                        "Scheduled job jobId={} bucket={} scheduledAt={}",
-                        savedJob.getJobId(), savedJob.getExecutionBucket(), savedJob.getScheduledAt()))
+                        "Scheduled job jobId={} type={} bucket={} scheduledAt={}",
+                        savedJob.getJobId(), savedJob.getScheduleType(),
+                        savedJob.getExecutionBucket(), savedJob.getScheduledAt()))
                 .map(JobResponse::from);
     }
 

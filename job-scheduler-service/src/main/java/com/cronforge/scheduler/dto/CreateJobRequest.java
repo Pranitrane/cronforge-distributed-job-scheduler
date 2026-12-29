@@ -1,7 +1,7 @@
 package com.cronforge.scheduler.dto;
 
 import com.cronforge.scheduler.model.JobType;
-import jakarta.validation.constraints.Future;
+import com.cronforge.scheduler.model.ScheduleType;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -11,7 +11,8 @@ import jakarta.validation.constraints.Size;
 import java.time.Instant;
 
 /**
- * Request body for scheduling a new job.
+ * Request body for scheduling a one-time or recurring job.
+ * When scheduleType is omitted, it defaults to ONE_TIME_SCHEDULED (requiring future scheduledAt).
  */
 public record CreateJobRequest(
         @NotBlank(message = "Job name is required")
@@ -26,12 +27,32 @@ public record CreateJobRequest(
 
         String payload,
 
-        @NotNull(message = "scheduledAt is required")
-        @Future(message = "scheduledAt must be in the future")
         Instant scheduledAt,
 
         @Min(value = 0, message = "maxRetries cannot be negative")
         @Max(value = 10, message = "maxRetries cannot exceed 10")
-        Integer maxRetries
+        Integer maxRetries,
+
+        ScheduleType scheduleType,
+
+        @Min(value = 10, message = "intervalSeconds must be at least 10")
+        Integer intervalSeconds,
+
+        String cronExpression,
+
+        String timezone
 ) {
+    /**
+     * Convenience constructor matching the original 6-field one-time request contract.
+     */
+    public CreateJobRequest(
+            String name,
+            String description,
+            JobType jobType,
+            String payload,
+            Instant scheduledAt,
+            Integer maxRetries) {
+        this(name, description, jobType, payload, scheduledAt, maxRetries,
+                ScheduleType.ONE_TIME_SCHEDULED, null, null, "UTC");
+    }
 }
