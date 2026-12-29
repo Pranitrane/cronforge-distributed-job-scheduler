@@ -1,7 +1,11 @@
 package com.cronforge.executor;
 
+import com.cronforge.executor.repository.JobRepository;
+import com.cronforge.executor.repository.TaskExecutionHistoryRepository;
+import com.cronforge.executor.repository.TaskScheduleRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 @SpringBootTest(properties = """
 		cronforge.executor.listener-enabled=false
@@ -12,6 +16,15 @@ import org.springframework.boot.test.context.SpringBootTest;
 		org.springframework.boot.data.cassandra.autoconfigure.DataCassandraReactiveRepositoriesAutoConfiguration,\
 		org.springframework.boot.data.cassandra.autoconfigure.DataCassandraRepositoriesAutoConfiguration""")
 class JobExecutorServiceApplicationTests {
+
+	@MockitoBean
+	private JobRepository jobRepository;
+
+	@MockitoBean
+	private TaskScheduleRepository taskScheduleRepository;
+
+	@MockitoBean
+	private TaskExecutionHistoryRepository taskExecutionHistoryRepository;
 
 	@Test
 	void contextLoads() {
