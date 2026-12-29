@@ -1,5 +1,6 @@
 package com.cronforge.executor.service;
 
+import com.cronforge.executor.dto.DeadLetterEvent;
 import com.cronforge.executor.dto.JobExecutionEvent;
 import com.cronforge.executor.handler.JobHandler;
 import com.cronforge.executor.handler.JobHandlerRegistry;
@@ -9,6 +10,7 @@ import com.cronforge.executor.model.JobType;
 import com.cronforge.executor.model.TaskExecutionHistory;
 import com.cronforge.executor.model.TaskExecutionHistoryKey;
 import com.cronforge.executor.model.TaskSchedule;
+import com.cronforge.executor.producer.DeadLetterProducer;
 import com.cronforge.executor.repository.JobRepository;
 import com.cronforge.executor.repository.TaskExecutionHistoryRepository;
 import com.cronforge.executor.repository.TaskScheduleRepository;
@@ -53,6 +55,9 @@ class JobExecutionServiceTest {
     @Mock
     private JobHandler handler;
 
+    @Mock
+    private DeadLetterProducer deadLetterProducer;
+
     private JobExecutionService service;
 
     @BeforeEach
@@ -62,6 +67,8 @@ class JobExecutionServiceTest {
                 taskScheduleRepository,
                 historyRepository,
                 handlerRegistry,
+                deadLetterProducer,
+                "job-execution-topic",
                 30L,
                 Clock.fixed(FIXED_NOW, ZoneOffset.UTC)
         );
@@ -176,6 +183,7 @@ class JobExecutionServiceTest {
         when(jobRepository.save(any(Job.class))).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
         when(handlerRegistry.getHandler(JobType.NOOP)).thenReturn(handler);
         when(handler.execute(event)).thenReturn(Mono.error(new RuntimeException("Permanent error")));
+        when(deadLetterProducer.publish(any(DeadLetterEvent.class))).thenReturn(Mono.empty());
 
         service.execute(event).block();
 
@@ -186,6 +194,12 @@ class JobExecutionServiceTest {
         ArgumentCaptor<TaskExecutionHistory> historyCaptor = ArgumentCaptor.forClass(TaskExecutionHistory.class);
         verify(historyRepository, times(2)).save(historyCaptor.capture());
         assertThat(historyCaptor.getValue().getStatus()).isEqualTo(JobStatus.FAILED);
+
+        ArgumentCaptor<DeadLetterEvent> dlqCaptor = ArgumentCaptor.forClass(DeadLetterEvent.class);
+        verify(deadLetterProducer).publish(dlqCaptor.capture());
+        assertThat(dlqCaptor.getValue().reason()).isEqualTo(DeadLetterEvent.REASON_RETRIES_EXHAUSTED);
+        assertThat(dlqCaptor.getValue().jobId()).isEqualTo(jobId);
+        assertThat(dlqCaptor.getValue().errorMessage()).isEqualTo("Permanent error");
         verify(taskScheduleRepository, never()).save(any());
     }
 

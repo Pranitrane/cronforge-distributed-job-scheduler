@@ -1,5 +1,6 @@
 package com.cronforge.executor.service;
 
+import com.cronforge.executor.dto.DeadLetterEvent;
 import com.cronforge.executor.dto.JobExecutionEvent;
 import com.cronforge.executor.handler.JobHandlerRegistry;
 import com.cronforge.executor.model.Job;
@@ -8,6 +9,7 @@ import com.cronforge.executor.model.TaskExecutionHistory;
 import com.cronforge.executor.model.TaskExecutionHistoryKey;
 import com.cronforge.executor.model.TaskSchedule;
 import com.cronforge.executor.model.TaskScheduleKey;
+import com.cronforge.executor.producer.DeadLetterProducer;
 import com.cronforge.executor.repository.JobRepository;
 import com.cronforge.executor.repository.TaskExecutionHistoryRepository;
 import com.cronforge.executor.repository.TaskScheduleRepository;
@@ -22,10 +24,11 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * Executes dispatched job events idempotently, updates job and execution history state,
- * and schedules exponential-backoff retries via scheduler.task_schedule when failures occur.
+ * schedules exponential-backoff retries, and routes permanently failed jobs to the DLQ.
  */
 @Slf4j
 @Service
@@ -44,6 +47,8 @@ public class JobExecutionService {
     private final TaskScheduleRepository taskScheduleRepository;
     private final TaskExecutionHistoryRepository historyRepository;
     private final JobHandlerRegistry handlerRegistry;
+    private final DeadLetterProducer deadLetterProducer;
+    private final String sourceTopic;
     private final long baseRetryDelaySeconds;
     private final Clock clock;
 
@@ -53,9 +58,11 @@ public class JobExecutionService {
             TaskScheduleRepository taskScheduleRepository,
             TaskExecutionHistoryRepository historyRepository,
             JobHandlerRegistry handlerRegistry,
+            DeadLetterProducer deadLetterProducer,
+            @Value("${cronforge.kafka.job-execution-topic:job-execution-topic}") String sourceTopic,
             @Value("${cronforge.executor.base-retry-delay-seconds:30}") long baseRetryDelaySeconds) {
         this(jobRepository, taskScheduleRepository, historyRepository, handlerRegistry,
-                baseRetryDelaySeconds, Clock.systemUTC());
+                deadLetterProducer, sourceTopic, baseRetryDelaySeconds, Clock.systemUTC());
     }
 
     JobExecutionService(
@@ -63,12 +70,16 @@ public class JobExecutionService {
             TaskScheduleRepository taskScheduleRepository,
             TaskExecutionHistoryRepository historyRepository,
             JobHandlerRegistry handlerRegistry,
+            DeadLetterProducer deadLetterProducer,
+            String sourceTopic,
             long baseRetryDelaySeconds,
             Clock clock) {
         this.jobRepository = jobRepository;
         this.taskScheduleRepository = taskScheduleRepository;
         this.historyRepository = historyRepository;
         this.handlerRegistry = handlerRegistry;
+        this.deadLetterProducer = deadLetterProducer;
+        this.sourceTopic = sourceTopic;
         this.baseRetryDelaySeconds = Math.max(1L, baseRetryDelaySeconds);
         this.clock = clock;
     }
@@ -192,13 +203,25 @@ public class JobExecutionService {
         job.setStatus(JobStatus.FAILED);
         job.setUpdatedAt(completedAt);
 
+        DeadLetterEvent dlqEvent = new DeadLetterEvent(
+                UUID.randomUUID(),
+                sourceTopic,
+                job.getJobId(),
+                event.executionId(),
+                event.attemptNumber(),
+                DeadLetterEvent.REASON_RETRIES_EXHAUSTED,
+                errorMessage,
+                event.payload(),
+                completedAt
+        );
+
         log.error("Job failed permanently after exhausting retries jobId={} executionId={} attempt={} maxRetries={} error={}",
                 job.getJobId(), history.getKey().getExecutionId(), event.attemptNumber(),
                 job.getMaxRetries(), errorMessage);
 
         return historyRepository.save(history)
                 .then(jobRepository.save(job))
-                .then();
+                .then(deadLetterProducer.publish(dlqEvent));
     }
 
     long computeBackoffSeconds(int failedAttemptNumber) {

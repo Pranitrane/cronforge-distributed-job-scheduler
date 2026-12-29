@@ -1,7 +1,9 @@
 package com.cronforge.executor.consumer;
 
+import com.cronforge.executor.dto.DeadLetterEvent;
 import com.cronforge.executor.dto.JobExecutionEvent;
 import com.cronforge.executor.model.JobType;
+import com.cronforge.executor.producer.DeadLetterProducer;
 import com.cronforge.executor.service.JobExecutionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +20,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -27,13 +30,16 @@ class JobExecutionConsumerTest {
     @Mock
     private JobExecutionService executionService;
 
+    @Mock
+    private DeadLetterProducer deadLetterProducer;
+
     private ObjectMapper objectMapper;
     private JobExecutionConsumer consumer;
 
     @BeforeEach
     void setUp() {
         objectMapper = new ObjectMapper();
-        consumer = new JobExecutionConsumer(objectMapper, executionService);
+        consumer = new JobExecutionConsumer(objectMapper, executionService, deadLetterProducer, "job-execution-topic");
     }
 
     @Test
@@ -66,16 +72,20 @@ class JobExecutionConsumerTest {
 
     @Test
     void skipsLegacyPlainTextAndMalformedMessagesWithoutThrowing() {
+        when(deadLetterProducer.publish(any(DeadLetterEvent.class))).thenReturn(Mono.empty());
+
         consumer.consume("hello cronforge");
         consumer.consume("CronForge Kafka integration test");
         consumer.consume("{\"jobId\":\"test-001\",\"name\":\"Sample Job\",\"status\":\"READY\"}");
         consumer.consume("   ");
 
         verify(executionService, never()).execute(any());
+        verify(deadLetterProducer, times(3)).publish(any(DeadLetterEvent.class));
     }
 
     @Test
     void skipsIncompleteOrUnsupportedEventType() {
+        when(deadLetterProducer.publish(any(DeadLetterEvent.class))).thenReturn(Mono.empty());
         UUID jobId = UUID.randomUUID();
         JobExecutionEvent unsupported = new JobExecutionEvent(
                 UUID.randomUUID(),
@@ -93,5 +103,8 @@ class JobExecutionConsumerTest {
         consumer.consume(objectMapper.writeValueAsString(unsupported));
 
         verify(executionService, never()).execute(any());
+        ArgumentCaptor<DeadLetterEvent> dlqCaptor = ArgumentCaptor.forClass(DeadLetterEvent.class);
+        verify(deadLetterProducer).publish(dlqCaptor.capture());
+        assertThat(dlqCaptor.getValue().reason()).isEqualTo(DeadLetterEvent.REASON_UNSUPPORTED_EVENT);
     }
 }

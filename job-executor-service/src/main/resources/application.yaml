@@ -11,6 +11,9 @@ spring:
 
   kafka:
     bootstrap-servers: localhost:9092
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
     consumer:
       group-id: cronforge-executor
       auto-offset-reset: earliest
@@ -23,6 +26,7 @@ server:
 cronforge:
   kafka:
     job-execution-topic: job-execution-topic
+    dlq-topic: job-execution-dlq
   executor:
     listener-enabled: true
     http-timeout-seconds: 10
