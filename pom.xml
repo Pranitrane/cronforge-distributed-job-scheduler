@@ -12,6 +12,7 @@
 
 	<modules>
 		<module>job-scheduler-service</module>
+		<module>job-executor-service</module>
 	</modules>
 
 </project>
