@@ -7,6 +7,7 @@ import com.cronforge.scheduler.model.TaskExecutionHistory;
 import com.cronforge.scheduler.model.TaskExecutionHistoryKey;
 import com.cronforge.scheduler.model.TaskSchedule;
 import com.cronforge.scheduler.producer.JobEventProducer;
+import com.cronforge.scheduler.repository.JobClaimRepository;
 import com.cronforge.scheduler.repository.JobRepository;
 import com.cronforge.scheduler.repository.TaskExecutionHistoryRepository;
 import com.cronforge.scheduler.repository.TaskScheduleRepository;
@@ -32,8 +33,10 @@ import java.util.UUID;
  * Periodically scans current and missed UTC minute buckets in scheduler.task_schedule
  * and dispatches due jobs to Kafka.
  *
- * Publishes to Kafka BEFORE marking a job QUEUED and removing the bucket row so a
- * broker outage leaves the job recoverable on the next poll (at-least-once semantics).
+ * Uses a Cassandra Lightweight Transaction (LWT) to atomically claim a job
+ * (SCHEDULED -> QUEUED) before publishing so multiple scheduler replicas never
+ * double-dispatch the same job. If Kafka publishing fails, the claim is rolled back
+ * to SCHEDULED so the next poll retries automatically.
  */
 @Slf4j
 @Service
@@ -45,6 +48,7 @@ import java.util.UUID;
 public class JobSchedulingEngine {
 
     private final JobRepository jobRepository;
+    private final JobClaimRepository jobClaimRepository;
     private final TaskScheduleRepository taskScheduleRepository;
     private final TaskExecutionHistoryRepository historyRepository;
     private final JobEventProducer eventProducer;
@@ -54,22 +58,25 @@ public class JobSchedulingEngine {
     @Autowired
     public JobSchedulingEngine(
             JobRepository jobRepository,
+            JobClaimRepository jobClaimRepository,
             TaskScheduleRepository taskScheduleRepository,
             TaskExecutionHistoryRepository historyRepository,
             JobEventProducer eventProducer,
             @Value("${cronforge.scheduler.lookback-minutes:5}") int lookbackMinutes) {
-        this(jobRepository, taskScheduleRepository, historyRepository, eventProducer,
-                lookbackMinutes, Clock.systemUTC());
+        this(jobRepository, jobClaimRepository, taskScheduleRepository, historyRepository,
+                eventProducer, lookbackMinutes, Clock.systemUTC());
     }
 
     JobSchedulingEngine(
             JobRepository jobRepository,
+            JobClaimRepository jobClaimRepository,
             TaskScheduleRepository taskScheduleRepository,
             TaskExecutionHistoryRepository historyRepository,
             JobEventProducer eventProducer,
             int lookbackMinutes,
             Clock clock) {
         this.jobRepository = jobRepository;
+        this.jobClaimRepository = jobClaimRepository;
         this.taskScheduleRepository = taskScheduleRepository;
         this.historyRepository = historyRepository;
         this.eventProducer = eventProducer;
@@ -87,7 +94,6 @@ public class JobSchedulingEngine {
 
     /**
      * Scans buckets from oldest lookback minute up to the current UTC minute and dispatches due jobs.
-     * Exposed package-private/public for deterministic testing.
      */
     public int pollAndDispatchDueJobs() {
         Instant now = clock.instant();
@@ -140,6 +146,19 @@ public class JobSchedulingEngine {
             return Mono.just(false);
         }
 
+        // Atomic LWT claim ensures only ONE scheduler replica proceeds to publish to Kafka.
+        return jobClaimRepository.tryClaimForDispatch(job.getJobId(), now)
+                .flatMap(claimed -> {
+                    if (!Boolean.TRUE.equals(claimed)) {
+                        log.info("Skipping jobId={} because another scheduler instance already claimed it",
+                                job.getJobId());
+                        return Mono.just(false);
+                    }
+                    return publishAndFinalize(job, entry, now);
+                });
+    }
+
+    private Mono<Boolean> publishAndFinalize(Job job, TaskSchedule entry, Instant now) {
         UUID executionId = Uuids.timeBased();
         int attemptNumber = job.getRetryCount() + 1;
 
@@ -163,15 +182,19 @@ public class JobSchedulingEngine {
                 .attemptNumber(attemptNumber)
                 .build();
 
-        // Publish BEFORE updating Cassandra state or deleting the schedule row.
         return eventProducer.publish(event)
-                .flatMap(sendResult -> {
-                    job.setStatus(JobStatus.QUEUED);
-                    job.setUpdatedAt(now);
-                    return historyRepository.save(historyEntry)
-                            .then(jobRepository.save(job))
-                            .then(taskScheduleRepository.deleteById(entry.getKey()))
-                            .thenReturn(true);
+                .flatMap(sendResult -> historyRepository.save(historyEntry)
+                        .then(taskScheduleRepository.deleteById(entry.getKey()))
+                        .thenReturn(true))
+                .onErrorResume(ex -> {
+                    log.error("Kafka publish failed after claiming jobId={}; releasing claim back to SCHEDULED",
+                            job.getJobId(), ex);
+                    return jobClaimRepository.releaseClaim(job.getJobId(), now)
+                            .onErrorResume(releaseEx -> {
+                                log.error("Failed to release claim for jobId={}", job.getJobId(), releaseEx);
+                                return Mono.just(false);
+                            })
+                            .thenReturn(false);
                 });
     }
 

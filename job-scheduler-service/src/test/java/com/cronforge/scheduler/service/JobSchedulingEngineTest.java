@@ -8,6 +8,7 @@ import com.cronforge.scheduler.model.TaskExecutionHistory;
 import com.cronforge.scheduler.model.TaskSchedule;
 import com.cronforge.scheduler.model.TaskScheduleKey;
 import com.cronforge.scheduler.producer.JobEventProducer;
+import com.cronforge.scheduler.repository.JobClaimRepository;
 import com.cronforge.scheduler.repository.JobRepository;
 import com.cronforge.scheduler.repository.TaskExecutionHistoryRepository;
 import com.cronforge.scheduler.repository.TaskScheduleRepository;
@@ -47,6 +48,9 @@ class JobSchedulingEngineTest {
     private JobRepository jobRepository;
 
     @Mock
+    private JobClaimRepository jobClaimRepository;
+
+    @Mock
     private TaskScheduleRepository taskScheduleRepository;
 
     @Mock
@@ -62,6 +66,7 @@ class JobSchedulingEngineTest {
         Clock fixedClock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
         engine = new JobSchedulingEngine(
                 jobRepository,
+                jobClaimRepository,
                 taskScheduleRepository,
                 historyRepository,
                 eventProducer,
@@ -72,7 +77,7 @@ class JobSchedulingEngineTest {
     }
 
     @Test
-    void dispatchesDueJobUpdatesStateWritesHistoryAndDeletesBucketRow() {
+    void claimsDispatchesDueJobWritesHistoryAndDeletesBucketRow() {
         UUID jobId = UUID.randomUUID();
         Instant scheduledAt = Instant.parse("2026-12-29T14:05:00Z");
         String bucket = ExecutionBucketUtil.toBucket(scheduledAt);
@@ -82,14 +87,16 @@ class JobSchedulingEngineTest {
 
         when(taskScheduleRepository.findByKeyExecutionBucket(bucket)).thenReturn(Flux.just(entry));
         when(jobRepository.findById(jobId)).thenReturn(Mono.just(job));
+        when(jobClaimRepository.tryClaimForDispatch(jobId, FIXED_NOW)).thenReturn(Mono.just(true));
         when(eventProducer.publish(any(JobExecutionEvent.class))).thenReturn(Mono.just(fakeSendResult(jobId)));
         when(historyRepository.save(any(TaskExecutionHistory.class))).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
-        when(jobRepository.save(any(Job.class))).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
         when(taskScheduleRepository.deleteById(key)).thenReturn(Mono.empty());
 
         int dispatched = engine.pollAndDispatchDueJobs();
 
         assertThat(dispatched).isEqualTo(1);
+        verify(jobClaimRepository).tryClaimForDispatch(jobId, FIXED_NOW);
+        verify(jobClaimRepository, never()).releaseClaim(any(), any());
 
         ArgumentCaptor<JobExecutionEvent> eventCaptor = ArgumentCaptor.forClass(JobExecutionEvent.class);
         verify(eventProducer).publish(eventCaptor.capture());
@@ -97,16 +104,31 @@ class JobSchedulingEngineTest {
         assertThat(eventCaptor.getValue().attemptNumber()).isEqualTo(1);
         assertThat(eventCaptor.getValue().eventType()).isEqualTo(JobExecutionEvent.EVENT_TYPE_EXECUTION_REQUESTED);
 
-        ArgumentCaptor<Job> jobCaptor = ArgumentCaptor.forClass(Job.class);
-        verify(jobRepository).save(jobCaptor.capture());
-        assertThat(jobCaptor.getValue().getStatus()).isEqualTo(JobStatus.QUEUED);
-
         ArgumentCaptor<TaskExecutionHistory> historyCaptor = ArgumentCaptor.forClass(TaskExecutionHistory.class);
         verify(historyRepository).save(historyCaptor.capture());
         assertThat(historyCaptor.getValue().getKey().getExecutionId()).isEqualTo(eventCaptor.getValue().executionId());
         assertThat(historyCaptor.getValue().getStatus()).isEqualTo(JobStatus.QUEUED);
 
         verify(taskScheduleRepository).deleteById(key);
+    }
+
+    @Test
+    void skipsDispatchWhenAnotherReplicaWinsLwtClaim() {
+        UUID jobId = UUID.randomUUID();
+        Instant scheduledAt = Instant.parse("2026-12-29T14:05:00Z");
+        String bucket = ExecutionBucketUtil.toBucket(scheduledAt);
+        TaskScheduleKey key = new TaskScheduleKey(bucket, jobId);
+        TaskSchedule entry = new TaskSchedule(key, scheduledAt, JobStatus.SCHEDULED);
+        Job job = sampleJob(jobId, JobStatus.SCHEDULED, scheduledAt, bucket);
+
+        when(taskScheduleRepository.findByKeyExecutionBucket(bucket)).thenReturn(Flux.just(entry));
+        when(jobRepository.findById(jobId)).thenReturn(Mono.just(job));
+        when(jobClaimRepository.tryClaimForDispatch(jobId, FIXED_NOW)).thenReturn(Mono.just(false));
+
+        assertThat(engine.pollAndDispatchDueJobs()).isZero();
+        verify(eventProducer, never()).publish(any());
+        verify(historyRepository, never()).save(any());
+        verify(taskScheduleRepository, never()).deleteById(any(TaskScheduleKey.class));
     }
 
     @Test
@@ -120,9 +142,9 @@ class JobSchedulingEngineTest {
 
         when(taskScheduleRepository.findByKeyExecutionBucket(missedBucket)).thenReturn(Flux.just(entry));
         when(jobRepository.findById(jobId)).thenReturn(Mono.just(job));
+        when(jobClaimRepository.tryClaimForDispatch(jobId, FIXED_NOW)).thenReturn(Mono.just(true));
         when(eventProducer.publish(any(JobExecutionEvent.class))).thenReturn(Mono.just(fakeSendResult(jobId)));
         when(historyRepository.save(any(TaskExecutionHistory.class))).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
-        when(jobRepository.save(any(Job.class))).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
         when(taskScheduleRepository.deleteById(key)).thenReturn(Mono.empty());
 
         assertThat(engine.pollAndDispatchDueJobs()).isEqualTo(1);
@@ -138,6 +160,7 @@ class JobSchedulingEngineTest {
         when(taskScheduleRepository.findByKeyExecutionBucket(bucket)).thenReturn(Flux.just(entry));
 
         assertThat(engine.pollAndDispatchDueJobs()).isZero();
+        verify(jobClaimRepository, never()).tryClaimForDispatch(any(), any());
         verify(eventProducer, never()).publish(any());
         verify(taskScheduleRepository, never()).deleteById(any(TaskScheduleKey.class));
     }
@@ -156,12 +179,13 @@ class JobSchedulingEngineTest {
         when(taskScheduleRepository.deleteById(key)).thenReturn(Mono.empty());
 
         assertThat(engine.pollAndDispatchDueJobs()).isZero();
+        verify(jobClaimRepository, never()).tryClaimForDispatch(any(), any());
         verify(eventProducer, never()).publish(any());
         verify(taskScheduleRepository).deleteById(key);
     }
 
     @Test
-    void leavesJobRecoverableWhenKafkaPublishFails() {
+    void releasesClaimWhenKafkaPublishFails() {
         UUID jobId = UUID.randomUUID();
         Instant scheduledAt = Instant.parse("2026-12-29T14:05:00Z");
         String bucket = ExecutionBucketUtil.toBucket(scheduledAt);
@@ -171,12 +195,14 @@ class JobSchedulingEngineTest {
 
         when(taskScheduleRepository.findByKeyExecutionBucket(bucket)).thenReturn(Flux.just(entry));
         when(jobRepository.findById(jobId)).thenReturn(Mono.just(job));
+        when(jobClaimRepository.tryClaimForDispatch(jobId, FIXED_NOW)).thenReturn(Mono.just(true));
         when(eventProducer.publish(any(JobExecutionEvent.class)))
                 .thenReturn(Mono.error(new RuntimeException("Kafka down")));
+        when(jobClaimRepository.releaseClaim(jobId, FIXED_NOW)).thenReturn(Mono.just(true));
 
         assertThat(engine.pollAndDispatchDueJobs()).isZero();
+        verify(jobClaimRepository).releaseClaim(jobId, FIXED_NOW);
         verify(historyRepository, never()).save(any());
-        verify(jobRepository, never()).save(any());
         verify(taskScheduleRepository, never()).deleteById(any(TaskScheduleKey.class));
     }
 
