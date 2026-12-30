@@ -1,5 +1,8 @@
 package com.cronforge.auth;
 
+import com.cronforge.auth.repository.RefreshTokenRepository;
+import com.cronforge.auth.repository.UserByEmailRepository;
+import com.cronforge.auth.repository.UserRepository;
 import com.datastax.oss.driver.api.core.CqlSession;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -16,6 +19,15 @@ class JobAuthServiceApplicationTests {
 
 	@MockitoBean
 	private CqlSession cqlSession;
+
+	@MockitoBean
+	private UserRepository userRepository;
+
+	@MockitoBean
+	private UserByEmailRepository userByEmailRepository;
+
+	@MockitoBean
+	private RefreshTokenRepository refreshTokenRepository;
 
 	@Test
 	void contextLoads() {
