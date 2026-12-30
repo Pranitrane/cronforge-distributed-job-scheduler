@@ -8,6 +8,7 @@ CREATE KEYSPACE IF NOT EXISTS scheduler
 -- Access pattern: lookup/update by job_id (single-partition read/write).
 CREATE TABLE IF NOT EXISTS scheduler.jobs (
     job_id uuid,
+    user_id uuid,
     name text,
     description text,
     job_type text,
@@ -54,3 +55,39 @@ CREATE TABLE IF NOT EXISTS scheduler.task_execution_history (
     error_message text,
     PRIMARY KEY ((job_id), execution_id)
 ) WITH CLUSTERING ORDER BY (execution_id DESC);
+
+-- Authenticated user accounts (lookup by user_id).
+CREATE TABLE IF NOT EXISTS scheduler.users (
+    user_id uuid,
+    email text,
+    password_hash text,
+    created_at timestamp,
+    PRIMARY KEY ((user_id))
+);
+
+-- Email lookup table supporting atomic registration via INSERT ... IF NOT EXISTS.
+CREATE TABLE IF NOT EXISTS scheduler.users_by_email (
+    email text,
+    user_id uuid,
+    password_hash text,
+    created_at timestamp,
+    PRIMARY KEY ((email))
+);
+
+-- Stores SHA-256 hashes of opaque refresh tokens for rotation and revocation.
+CREATE TABLE IF NOT EXISTS scheduler.refresh_tokens (
+    token_hash text,
+    user_id uuid,
+    expires_at timestamp,
+    revoked boolean,
+    created_at timestamp,
+    PRIMARY KEY ((token_hash))
+);
+
+-- Per-user job listing index ordered newest-first (powers GET /api/v1/jobs without scanning).
+CREATE TABLE IF NOT EXISTS scheduler.jobs_by_user (
+    user_id uuid,
+    created_at timestamp,
+    job_id uuid,
+    PRIMARY KEY ((user_id), created_at, job_id)
+) WITH CLUSTERING ORDER BY (created_at DESC, job_id DESC);

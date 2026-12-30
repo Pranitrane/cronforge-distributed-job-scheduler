@@ -1,0 +1,27 @@
+spring:
+  application:
+    name: job-auth-service
+
+  cassandra:
+    contact-points: 127.0.0.1
+    port: 9042
+    keyspace-name: scheduler
+    local-datacenter: datacenter1
+    schema-action: none
+
+server:
+  port: 8083
+
+cronforge:
+  jwt:
+    # Override JWT_SECRET in production with a strong 256-bit+ Base64 or raw secret.
+    secret: ${JWT_SECRET:cronforge-local-dev-secret-change-in-production-min-32-chars}
+    access-token-expiration-minutes: 15
+    refresh-token-expiration-days: 7
+  cors:
+    allowed-origins: http://localhost:5173
+
+logging:
+  level:
+    root: INFO
+    com.cronforge.auth: DEBUG

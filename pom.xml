@@ -13,6 +13,7 @@
 	<modules>
 		<module>job-scheduler-service</module>
 		<module>job-executor-service</module>
+		<module>job-auth-service</module>
 	</modules>
 
 </project>
