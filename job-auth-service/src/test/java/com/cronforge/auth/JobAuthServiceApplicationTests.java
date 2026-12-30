@@ -1,7 +1,9 @@
 package com.cronforge.auth;
 
+import com.datastax.oss.driver.api.core.CqlSession;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 @SpringBootTest(properties = """
 		spring.autoconfigure.exclude=\
@@ -11,6 +13,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 		org.springframework.boot.data.cassandra.autoconfigure.DataCassandraReactiveRepositoriesAutoConfiguration,\
 		org.springframework.boot.data.cassandra.autoconfigure.DataCassandraRepositoriesAutoConfiguration""")
 class JobAuthServiceApplicationTests {
+
+	@MockitoBean
+	private CqlSession cqlSession;
 
 	@Test
 	void contextLoads() {
