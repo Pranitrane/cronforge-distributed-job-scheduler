@@ -13,6 +13,7 @@ import java.util.UUID;
  */
 public record JobResponse(
         UUID jobId,
+        UUID userId,
         String name,
         String description,
         JobType jobType,
@@ -32,6 +33,7 @@ public record JobResponse(
     public static JobResponse from(Job job) {
         return new JobResponse(
                 job.getJobId(),
+                job.getUserId(),
                 job.getName(),
                 job.getDescription(),
                 job.getJobType(),

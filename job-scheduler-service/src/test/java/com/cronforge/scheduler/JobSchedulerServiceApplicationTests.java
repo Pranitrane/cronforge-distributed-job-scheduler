@@ -1,5 +1,6 @@
 package com.cronforge.scheduler;
 
+import com.cronforge.scheduler.repository.JobByUserRepository;
 import com.cronforge.scheduler.repository.JobRepository;
 import com.cronforge.scheduler.repository.TaskExecutionHistoryRepository;
 import com.cronforge.scheduler.repository.TaskScheduleRepository;
@@ -23,6 +24,9 @@ class JobSchedulerServiceApplicationTests {
 
 	@MockitoBean
 	private JobRepository jobRepository;
+
+	@MockitoBean
+	private JobByUserRepository jobByUserRepository;
 
 	@MockitoBean
 	private TaskScheduleRepository taskScheduleRepository;

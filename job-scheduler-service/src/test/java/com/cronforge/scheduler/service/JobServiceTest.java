@@ -4,15 +4,19 @@ import com.cronforge.scheduler.dto.CreateJobRequest;
 import com.cronforge.scheduler.dto.JobExecutionHistoryResponse;
 import com.cronforge.scheduler.dto.JobResponse;
 import com.cronforge.scheduler.dto.UpdateJobRequest;
+import com.cronforge.scheduler.exception.ForbiddenJobAccessException;
 import com.cronforge.scheduler.exception.InvalidJobStateException;
 import com.cronforge.scheduler.exception.JobNotFoundException;
 import com.cronforge.scheduler.model.Job;
+import com.cronforge.scheduler.model.JobByUser;
+import com.cronforge.scheduler.model.JobByUserKey;
 import com.cronforge.scheduler.model.JobStatus;
 import com.cronforge.scheduler.model.JobType;
 import com.cronforge.scheduler.model.TaskExecutionHistory;
 import com.cronforge.scheduler.model.TaskExecutionHistoryKey;
 import com.cronforge.scheduler.model.TaskSchedule;
 import com.cronforge.scheduler.model.TaskScheduleKey;
+import com.cronforge.scheduler.repository.JobByUserRepository;
 import com.cronforge.scheduler.repository.JobRepository;
 import com.cronforge.scheduler.repository.TaskExecutionHistoryRepository;
 import com.cronforge.scheduler.repository.TaskScheduleRepository;
@@ -45,6 +49,9 @@ class JobServiceTest {
     private JobRepository jobRepository;
 
     @Mock
+    private JobByUserRepository jobByUserRepository;
+
+    @Mock
     private TaskScheduleRepository taskScheduleRepository;
 
     @Mock
@@ -54,7 +61,7 @@ class JobServiceTest {
 
     @BeforeEach
     void setUp() {
-        jobService = new JobService(jobRepository, taskScheduleRepository, historyRepository);
+        jobService = new JobService(jobRepository, jobByUserRepository, taskScheduleRepository, historyRepository);
     }
 
     @Test
@@ -230,6 +237,37 @@ class JobServiceTest {
 
         assertThatThrownBy(() -> jobService.getExecutionHistory(jobId, 0).collectList().block())
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void createAndListJobsByUserAndEnforceOwnership() {
+        UUID ownerId = UUID.randomUUID();
+        UUID otherUserId = UUID.randomUUID();
+        Instant scheduledAt = Instant.now().plus(10, ChronoUnit.MINUTES).truncatedTo(ChronoUnit.SECONDS);
+
+        when(jobRepository.save(any(Job.class))).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
+        when(taskScheduleRepository.save(any(TaskSchedule.class))).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
+        when(jobByUserRepository.save(any(JobByUser.class))).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
+
+        JobResponse created = jobService.createJob(ownerId, new CreateJobRequest(
+                "Owned Job", "Test", JobType.NOOP, null, scheduledAt, 2)).block();
+
+        assertThat(created).isNotNull();
+        assertThat(created.userId()).isEqualTo(ownerId);
+        verify(jobByUserRepository).save(any(JobByUser.class));
+
+        Job stored = sampleJob(created.jobId(), JobStatus.SCHEDULED, scheduledAt, created.executionBucket());
+        stored.setUserId(ownerId);
+        when(jobRepository.findById(created.jobId())).thenReturn(Mono.just(stored));
+        when(jobByUserRepository.findLatestByUserId(ownerId, 20))
+                .thenReturn(Flux.just(new JobByUser(new JobByUserKey(ownerId, created.createdAt(), created.jobId()))));
+
+        List<JobResponse> listed = jobService.listUserJobs(ownerId, 20).collectList().block();
+        assertThat(listed).hasSize(1);
+        assertThat(listed.get(0).jobId()).isEqualTo(created.jobId());
+
+        assertThatThrownBy(() -> jobService.getJob(otherUserId, created.jobId()).block())
+                .isInstanceOf(ForbiddenJobAccessException.class);
     }
 
     private Job sampleJob(UUID jobId, JobStatus status, Instant scheduledAt, String bucket) {

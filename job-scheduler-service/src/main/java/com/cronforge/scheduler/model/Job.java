@@ -24,6 +24,9 @@ public class Job {
     @PrimaryKey("job_id")
     private UUID jobId;
 
+    @Column("user_id")
+    private UUID userId;
+
     @Column("name")
     private String name;
 

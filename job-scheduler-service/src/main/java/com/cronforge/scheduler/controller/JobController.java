@@ -1,5 +1,6 @@
 package com.cronforge.scheduler.controller;
 
+import com.cronforge.scheduler.config.JwtWebFilter;
 import com.cronforge.scheduler.dto.CreateJobRequest;
 import com.cronforge.scheduler.dto.JobExecutionHistoryResponse;
 import com.cronforge.scheduler.dto.JobResponse;
@@ -19,13 +20,14 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.UUID;
 
 /**
- * Reactive REST API for creating, managing, and inspecting scheduled jobs.
+ * Reactive REST API for creating, listing, managing, and inspecting scheduled jobs.
  */
 @RestController
 @RequestMapping("/api/v1/jobs")
@@ -36,41 +38,64 @@ public class JobController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public Mono<JobResponse> createJob(@Valid @RequestBody CreateJobRequest request) {
-        return jobService.createJob(request);
+    public Mono<JobResponse> createJob(
+            ServerWebExchange exchange,
+            @Valid @RequestBody CreateJobRequest request) {
+        return jobService.createJob(getUserId(exchange), request);
+    }
+
+    @GetMapping
+    public Flux<JobResponse> listJobs(
+            ServerWebExchange exchange,
+            @RequestParam(defaultValue = "50") int limit) {
+        return jobService.listUserJobs(getUserId(exchange), limit);
     }
 
     @GetMapping("/{jobId}")
-    public Mono<JobResponse> getJob(@PathVariable UUID jobId) {
-        return jobService.getJob(jobId);
+    public Mono<JobResponse> getJob(
+            ServerWebExchange exchange,
+            @PathVariable UUID jobId) {
+        return jobService.getJob(getUserId(exchange), jobId);
     }
 
     @PutMapping("/{jobId}")
     public Mono<JobResponse> updateJob(
+            ServerWebExchange exchange,
             @PathVariable UUID jobId,
             @Valid @RequestBody UpdateJobRequest request) {
-        return jobService.updateJob(jobId, request);
+        return jobService.updateJob(getUserId(exchange), jobId, request);
     }
 
     @DeleteMapping("/{jobId}")
-    public Mono<JobResponse> cancelJob(@PathVariable UUID jobId) {
-        return jobService.cancelJob(jobId);
+    public Mono<JobResponse> cancelJob(
+            ServerWebExchange exchange,
+            @PathVariable UUID jobId) {
+        return jobService.cancelJob(getUserId(exchange), jobId);
     }
 
     @PatchMapping("/{jobId}/pause")
-    public Mono<JobResponse> pauseJob(@PathVariable UUID jobId) {
-        return jobService.pauseJob(jobId);
+    public Mono<JobResponse> pauseJob(
+            ServerWebExchange exchange,
+            @PathVariable UUID jobId) {
+        return jobService.pauseJob(getUserId(exchange), jobId);
     }
 
     @PatchMapping("/{jobId}/resume")
-    public Mono<JobResponse> resumeJob(@PathVariable UUID jobId) {
-        return jobService.resumeJob(jobId);
+    public Mono<JobResponse> resumeJob(
+            ServerWebExchange exchange,
+            @PathVariable UUID jobId) {
+        return jobService.resumeJob(getUserId(exchange), jobId);
     }
 
     @GetMapping("/{jobId}/history")
     public Flux<JobExecutionHistoryResponse> getExecutionHistory(
+            ServerWebExchange exchange,
             @PathVariable UUID jobId,
             @RequestParam(defaultValue = "20") int limit) {
-        return jobService.getExecutionHistory(jobId, limit);
+        return jobService.getExecutionHistory(getUserId(exchange), jobId, limit);
+    }
+
+    private UUID getUserId(ServerWebExchange exchange) {
+        return exchange.getAttribute(JwtWebFilter.USER_ID_ATTRIBUTE);
     }
 }

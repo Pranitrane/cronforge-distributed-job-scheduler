@@ -26,6 +26,8 @@ import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -50,7 +52,7 @@ class JobControllerTest {
         Instant scheduledAt = Instant.now().plus(15, ChronoUnit.MINUTES).truncatedTo(ChronoUnit.SECONDS);
         JobResponse response = sampleResponse(jobId, JobStatus.SCHEDULED, scheduledAt);
 
-        when(jobService.createJob(any(CreateJobRequest.class))).thenReturn(Mono.just(response));
+        when(jobService.createJob(isNull(), any(CreateJobRequest.class))).thenReturn(Mono.just(response));
 
         CreateJobRequest request = new CreateJobRequest(
                 "Send Digest",
@@ -99,7 +101,7 @@ class JobControllerTest {
     @Test
     void getJobReturns404WhenMissing() {
         UUID missingId = UUID.randomUUID();
-        when(jobService.getJob(missingId)).thenReturn(Mono.error(new JobNotFoundException(missingId)));
+        when(jobService.getJob(isNull(), eq(missingId))).thenReturn(Mono.error(new JobNotFoundException(missingId)));
 
         webTestClient.get()
                 .uri("/api/v1/jobs/{jobId}", missingId)
@@ -112,7 +114,7 @@ class JobControllerTest {
     @Test
     void pauseJobReturns409OnInvalidState() {
         UUID jobId = UUID.randomUUID();
-        when(jobService.pauseJob(jobId))
+        when(jobService.pauseJob(isNull(), eq(jobId)))
                 .thenReturn(Mono.error(new InvalidJobStateException("Only SCHEDULED jobs can be paused")));
 
         webTestClient.patch()
@@ -127,7 +129,7 @@ class JobControllerTest {
     void cancelJobReturns200WithCancelledStatus() {
         UUID jobId = UUID.randomUUID();
         Instant scheduledAt = Instant.now().plus(15, ChronoUnit.MINUTES);
-        when(jobService.cancelJob(jobId))
+        when(jobService.cancelJob(isNull(), eq(jobId)))
                 .thenReturn(Mono.just(sampleResponse(jobId, JobStatus.CANCELLED, scheduledAt)));
 
         webTestClient.delete()
@@ -146,7 +148,7 @@ class JobControllerTest {
         JobExecutionHistoryResponse entry = new JobExecutionHistoryResponse(
                 jobId, execId, now, now.plusSeconds(1), JobStatus.SUCCESS, 1, "OK", null
         );
-        when(jobService.getExecutionHistory(jobId, 20)).thenReturn(Flux.just(entry));
+        when(jobService.getExecutionHistory(isNull(), eq(jobId), eq(20))).thenReturn(Flux.just(entry));
 
         webTestClient.get()
                 .uri("/api/v1/jobs/{jobId}/history", jobId)
@@ -160,6 +162,7 @@ class JobControllerTest {
     private JobResponse sampleResponse(UUID jobId, JobStatus status, Instant scheduledAt) {
         return new JobResponse(
                 jobId,
+                null,
                 "Send Digest",
                 "Daily digest job",
                 JobType.NOOP,

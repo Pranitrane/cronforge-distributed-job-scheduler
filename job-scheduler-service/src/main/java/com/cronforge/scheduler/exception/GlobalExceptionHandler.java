@@ -30,6 +30,13 @@ public class GlobalExceptionHandler {
         return buildError(HttpStatus.NOT_FOUND, ex.getMessage(), exchange, null);
     }
 
+    @ExceptionHandler(ForbiddenJobAccessException.class)
+    public Mono<ResponseEntity<ApiErrorResponse>> handleForbidden(
+            ForbiddenJobAccessException ex,
+            ServerWebExchange exchange) {
+        return buildError(HttpStatus.FORBIDDEN, ex.getMessage(), exchange, null);
+    }
+
     @ExceptionHandler(InvalidJobStateException.class)
     public Mono<ResponseEntity<ApiErrorResponse>> handleInvalidJobState(
             InvalidJobStateException ex,

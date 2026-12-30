@@ -25,6 +25,13 @@ cronforge:
     enabled: true
     poll-interval-ms: 5000
     lookback-minutes: 5
+  auth:
+    enabled: true
+  jwt:
+    # Must match job-auth-service JWT_SECRET.
+    secret: ${JWT_SECRET:cronforge-local-dev-secret-change-in-production-min-32-chars}
+  cors:
+    allowed-origins: http://localhost:5173
 
 logging:
   level:

@@ -4,13 +4,17 @@ import com.cronforge.scheduler.dto.CreateJobRequest;
 import com.cronforge.scheduler.dto.JobExecutionHistoryResponse;
 import com.cronforge.scheduler.dto.JobResponse;
 import com.cronforge.scheduler.dto.UpdateJobRequest;
+import com.cronforge.scheduler.exception.ForbiddenJobAccessException;
 import com.cronforge.scheduler.exception.InvalidJobStateException;
 import com.cronforge.scheduler.exception.JobNotFoundException;
 import com.cronforge.scheduler.model.Job;
+import com.cronforge.scheduler.model.JobByUser;
+import com.cronforge.scheduler.model.JobByUserKey;
 import com.cronforge.scheduler.model.JobStatus;
 import com.cronforge.scheduler.model.ScheduleType;
 import com.cronforge.scheduler.model.TaskSchedule;
 import com.cronforge.scheduler.model.TaskScheduleKey;
+import com.cronforge.scheduler.repository.JobByUserRepository;
 import com.cronforge.scheduler.repository.JobRepository;
 import com.cronforge.scheduler.repository.TaskExecutionHistoryRepository;
 import com.cronforge.scheduler.repository.TaskScheduleRepository;
@@ -29,7 +33,7 @@ import java.util.UUID;
 
 /**
  * Core job management business logic.
- * Keeps scheduler.jobs (source of truth) and scheduler.task_schedule (due-job index) synchronized.
+ * Keeps scheduler.jobs, scheduler.task_schedule, and scheduler.jobs_by_user synchronized.
  */
 @Slf4j
 @Service
@@ -38,6 +42,7 @@ public class JobService {
 
     private static final int DEFAULT_MAX_RETRIES = 3;
     private static final int MAX_HISTORY_LIMIT = 100;
+    private static final int MAX_LIST_LIMIT = 100;
 
     private static final Set<JobStatus> EDITABLE_STATUSES =
             EnumSet.of(JobStatus.CREATED, JobStatus.SCHEDULED, JobStatus.PAUSED);
@@ -46,10 +51,15 @@ public class JobService {
             EnumSet.of(JobStatus.RUNNING, JobStatus.SUCCESS, JobStatus.FAILED, JobStatus.CANCELLED);
 
     private final JobRepository jobRepository;
+    private final JobByUserRepository jobByUserRepository;
     private final TaskScheduleRepository taskScheduleRepository;
     private final TaskExecutionHistoryRepository historyRepository;
 
     public Mono<JobResponse> createJob(CreateJobRequest request) {
+        return createJob(null, request);
+    }
+
+    public Mono<JobResponse> createJob(UUID userId, CreateJobRequest request) {
         Instant now = Instant.now();
         ScheduleType scheduleType = request.scheduleType() != null
                 ? request.scheduleType()
@@ -77,6 +87,7 @@ public class JobService {
 
         Job job = Job.builder()
                 .jobId(jobId)
+                .userId(userId)
                 .name(request.name().trim())
                 .description(request.description())
                 .jobType(request.jobType())
@@ -95,25 +106,51 @@ public class JobService {
                 .build();
 
         TaskSchedule schedule = buildScheduleEntry(job);
+        Mono<Void> indexByUser = userId != null
+                ? jobByUserRepository.save(new JobByUser(new JobByUserKey(userId, now, jobId))).then()
+                : Mono.empty();
 
-        // Write source of truth first, then index it into task_schedule.
+        // Write source of truth first, then index into task_schedule and jobs_by_user.
         return jobRepository.save(job)
                 .flatMap(savedJob -> taskScheduleRepository.save(schedule)
+                        .then(indexByUser)
                         .thenReturn(savedJob))
                 .doOnSuccess(savedJob -> log.info(
-                        "Scheduled job jobId={} type={} bucket={} scheduledAt={}",
-                        savedJob.getJobId(), savedJob.getScheduleType(),
+                        "Scheduled job jobId={} userId={} type={} bucket={} scheduledAt={}",
+                        savedJob.getJobId(), savedJob.getUserId(), savedJob.getScheduleType(),
                         savedJob.getExecutionBucket(), savedJob.getScheduledAt()))
                 .map(JobResponse::from);
     }
 
+    public Flux<JobResponse> listUserJobs(UUID userId, int limit) {
+        if (userId == null) {
+            return Flux.error(new IllegalArgumentException("Authenticated userId is required to list jobs"));
+        }
+        if (limit < 1 || limit > MAX_LIST_LIMIT) {
+            return Flux.error(new IllegalArgumentException("List limit must be between 1 and " + MAX_LIST_LIMIT));
+        }
+
+        // Preserve newest-first order returned by jobs_by_user clustering order.
+        return jobByUserRepository.findLatestByUserId(userId, limit)
+                .concatMap(entry -> jobRepository.findById(entry.getKey().getJobId()))
+                .map(JobResponse::from);
+    }
+
     public Mono<JobResponse> getJob(UUID jobId) {
-        return findJobOrThrow(jobId)
+        return getJob(null, jobId);
+    }
+
+    public Mono<JobResponse> getJob(UUID requesterId, UUID jobId) {
+        return findOwnedJobOrThrow(requesterId, jobId)
                 .map(JobResponse::from);
     }
 
     public Mono<JobResponse> updateJob(UUID jobId, UpdateJobRequest request) {
-        return findJobOrThrow(jobId)
+        return updateJob(null, jobId, request);
+    }
+
+    public Mono<JobResponse> updateJob(UUID requesterId, UUID jobId, UpdateJobRequest request) {
+        return findOwnedJobOrThrow(requesterId, jobId)
                 .flatMap(job -> {
                     if (!EDITABLE_STATUSES.contains(job.getStatus())) {
                         return Mono.error(new InvalidJobStateException(
@@ -169,7 +206,11 @@ public class JobService {
     }
 
     public Mono<JobResponse> pauseJob(UUID jobId) {
-        return findJobOrThrow(jobId)
+        return pauseJob(null, jobId);
+    }
+
+    public Mono<JobResponse> pauseJob(UUID requesterId, UUID jobId) {
+        return findOwnedJobOrThrow(requesterId, jobId)
                 .flatMap(job -> {
                     if (job.getStatus() != JobStatus.SCHEDULED) {
                         return Mono.error(new InvalidJobStateException(
@@ -188,7 +229,11 @@ public class JobService {
     }
 
     public Mono<JobResponse> resumeJob(UUID jobId) {
-        return findJobOrThrow(jobId)
+        return resumeJob(null, jobId);
+    }
+
+    public Mono<JobResponse> resumeJob(UUID requesterId, UUID jobId) {
+        return findOwnedJobOrThrow(requesterId, jobId)
                 .flatMap(job -> {
                     if (job.getStatus() != JobStatus.PAUSED) {
                         return Mono.error(new InvalidJobStateException(
@@ -212,7 +257,11 @@ public class JobService {
     }
 
     public Mono<JobResponse> cancelJob(UUID jobId) {
-        return findJobOrThrow(jobId)
+        return cancelJob(null, jobId);
+    }
+
+    public Mono<JobResponse> cancelJob(UUID requesterId, UUID jobId) {
+        return findOwnedJobOrThrow(requesterId, jobId)
                 .flatMap(job -> {
                     if (NON_CANCELLABLE_STATUSES.contains(job.getStatus())) {
                         return Mono.error(new InvalidJobStateException(
@@ -222,7 +271,6 @@ public class JobService {
                     job.setStatus(JobStatus.CANCELLED);
                     job.setUpdatedAt(Instant.now());
 
-                    // Soft-cancel keeps job metadata and execution history intact for auditing.
                     return jobRepository.save(job)
                             .flatMap(savedJob -> deleteScheduleEntry(savedJob.getExecutionBucket(), jobId)
                                     .thenReturn(savedJob));
@@ -232,18 +280,28 @@ public class JobService {
     }
 
     public Flux<JobExecutionHistoryResponse> getExecutionHistory(UUID jobId, int limit) {
+        return getExecutionHistory(null, jobId, limit);
+    }
+
+    public Flux<JobExecutionHistoryResponse> getExecutionHistory(UUID requesterId, UUID jobId, int limit) {
         if (limit < 1 || limit > MAX_HISTORY_LIMIT) {
             return Flux.error(new IllegalArgumentException(
                     "History limit must be between 1 and " + MAX_HISTORY_LIMIT));
         }
-        return findJobOrThrow(jobId)
+        return findOwnedJobOrThrow(requesterId, jobId)
                 .flatMapMany(job -> historyRepository.findLatestByJobId(jobId, limit))
                 .map(JobExecutionHistoryResponse::from);
     }
 
-    private Mono<Job> findJobOrThrow(UUID jobId) {
+    private Mono<Job> findOwnedJobOrThrow(UUID requesterId, UUID jobId) {
         return jobRepository.findById(jobId)
-                .switchIfEmpty(Mono.error(new JobNotFoundException(jobId)));
+                .switchIfEmpty(Mono.error(new JobNotFoundException(jobId)))
+                .flatMap(job -> {
+                    if (requesterId != null && job.getUserId() != null && !requesterId.equals(job.getUserId())) {
+                        return Mono.error(new ForbiddenJobAccessException(jobId));
+                    }
+                    return Mono.just(job);
+                });
     }
 
     private TaskSchedule buildScheduleEntry(Job job) {
